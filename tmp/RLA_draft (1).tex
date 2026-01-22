@@ -1,0 +1,166 @@
+
+\documentclass[11pt]{article}
+\usepackage{amsmath,amssymb}
+\usepackage{geometry}
+\geometry{margin=1in}
+
+\title{Rotation Linear Attention}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Introduction}
+
+Linear attention mechanisms reformulate softmax attention as a recurrent update over a
+matrix-valued state, enabling linear time and memory complexity with respect to sequence
+length. Among these methods, Gated Linear Attention (GLA) introduces an input-dependent
+decay mechanism that controls how past information is forgotten.
+
+In this work, we propose \emph{Rotation Linear Attention (RLA)}, a principled modification
+of GLA in which the decay gate is replaced by a pure rotation operator. Instead of
+attenuating past information, RLA preserves the magnitude of the memory state while
+allowing it to evolve through input-dependent phase rotations. This induces oscillatory
+memory dynamics while retaining the same efficient chunkwise parallelization strategy
+used in GLA.
+
+\section{Background: Gated Linear Attention}
+
+\subsection{Recurrent formulation}
+
+Given per-head projections
+\begin{equation}
+q_t \in \mathbb{R}^{d_k}, \quad
+k_t \in \mathbb{R}^{d_k}, \quad
+v_t \in \mathbb{R}^{d_v},
+\end{equation}
+GLA maintains a matrix-valued state
+\begin{equation}
+S_t \in \mathbb{R}^{d_k \times d_v}.
+\end{equation}
+
+The GLA recurrence is
+\begin{equation}
+S_t = G_t \odot S_{t-1} + k_t^\top v_t,
+\end{equation}
+where $G_t$ is an input-dependent forget gate and $\odot$ denotes element-wise
+multiplication. The attention output is
+\begin{equation}
+o_t = q_t S_t.
+\end{equation}
+
+\subsection{Low-rank gate structure}
+
+To avoid the cost of a full matrix gate, GLA uses a row-wise gate
+\begin{equation}
+G_t = \alpha_t^\top \mathbf{1}, \quad \alpha_t \in (0,1)^{d_k},
+\end{equation}
+which yields
+\begin{equation}
+S_t = \operatorname{Diag}(\alpha_t) S_{t-1} + k_t^\top v_t.
+\end{equation}
+
+This vector-to-matrix structure is central to the efficiency and parallelizability of
+GLA.
+
+\subsection{Chunkwise computation}
+
+GLA groups timesteps into chunks and uses log-space gates to transform products of decay
+factors into cumulative sums. This enables parallel computation within chunks and
+efficient propagation of the hidden state across chunks.
+
+\section{Rotation Linear Attention}
+
+\subsection{Replacing decay with rotation}
+
+RLA replaces the decay gate $G_t$ with a rotation operator
+\begin{equation}
+R_t = \operatorname{Diag}\left(e^{i\theta_t}\right),
+\end{equation}
+where $\theta_t \in \mathbb{R}^{d_k}$ is an input-dependent phase vector.
+
+The recurrence becomes
+\begin{equation}
+S_t = R_t S_{t-1} + k_t^\top v_t.
+\end{equation}
+
+Since $\left|e^{i\theta}\right| = 1$, this update preserves the magnitude of the memory
+state while allowing controlled oscillatory evolution.
+
+\subsection{Phase parameterization}
+
+For each head, the phase is computed as
+\begin{equation}
+\theta_t = \omega \cdot \mathrm{LN}(x_t W_\theta),
+\end{equation}
+where $W_\theta$ is trainable, $\mathrm{LN}(\cdot)$ denotes LayerNorm over the key
+dimension, and $\omega$ is a learned scalar gain.
+
+\subsection{Attention readout}
+
+The complex attention output is
+\begin{equation}
+o_t = q_t S_t \in \mathbb{C}^{d_v}.
+\end{equation}
+
+We form a real-valued output by concatenating real and imaginary parts:
+\begin{equation}
+y_t =
+\left[
+\mathrm{Re}(o_t),\;
+\mathrm{Im}(o_t)
+\right]
+W^O,
+\quad
+W^O \in \mathbb{R}^{2d_v \times d}.
+\end{equation}
+
+\section{Chunkwise Rotation Linear Attention}
+
+\subsection{Phase accumulation}
+
+Chunkwise GLA relies on converting products of decay factors into sums. In RLA, phase
+rotations compose additively:
+\begin{equation}
+\prod_{j=a}^b e^{i\theta_j} = e^{i \sum_{j=a}^b \theta_j}.
+\end{equation}
+
+Thus, cumulative phase sums replace cumulative log-gates without changing the algorithmic
+structure.
+
+\subsection{Chunkwise update}
+
+Within each chunk, outputs are computed using relative phase differences, while inter-chunk
+state propagation applies the total accumulated rotation of the chunk. This preserves the
+exact parallel structure of chunkwise GLA with the substitution
+\begin{equation}
+\exp(g_t) \;\longrightarrow\; \exp(i\theta_t).
+\end{equation}
+
+\subsection{Real-valued implementation}
+
+In practice, the complex state is stored as
+\begin{equation}
+S_t = A_t + i B_t,
+\quad
+A_t, B_t \in \mathbb{R}^{d_k \times d_v}.
+\end{equation}
+
+Rotations are applied via
+\begin{align}
+A_t' &= \cos(\theta_t) A_t - \sin(\theta_t) B_t, \\
+B_t' &= \sin(\theta_t) A_t + \cos(\theta_t) B_t.
+\end{align}
+
+This allows a pure real-valued PyTorch implementation with identical memory layout to
+chunkwise GLA.
+
+\section{Summary}
+
+Rotation Linear Attention replaces decay-based forgetting with input-dependent phase
+rotation while preserving the linear-time, chunkwise-parallel structure of Gated Linear
+Attention. This yields oscillatory memory dynamics without loss of information and enables
+RLA to serve as a drop-in conceptual and algorithmic replacement for GLA.
+
+\end{document}

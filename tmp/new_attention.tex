@@ -1,0 +1,291 @@
+\documentclass[11pt]{article}
+
+% Packages for mathematical and algorithmic notation
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{mathtools}
+\usepackage{bm}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{geometry}
+\usepackage{hyperref}
+
+% Page geometry
+\geometry{margin=1in}
+
+% Title and document metadata
+\title{Path\textendash{}Dependent Operator Factorization for Sequence Models\\\medskip Draft Method}
+\author{}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\section{Method}
+
+\paragraph{Goal.} We start from the first\hyp{}principle sequence operator
+\begin{equation}
+  y_i = \sum_{j \in \mathcal{J}(i)} W_{ij} x_j,
+  \qquad x_j \in \mathbb{R}^d,\; y_i \in \mathbb{R}^p,\; W_{ij} \in \mathbb{R}^{p \times d}.
+  \label{eq:base-op}
+\end{equation}
+The index set $\mathcal{J}(i) \subseteq \{1,\dots,n\}$ encodes the dependency pattern.  Causal models use $\mathcal{J}(i) = \{1,\dots,i\}$.  Non\hyp{}causal or bidirectional (BERT\hyp{}style) models use $\mathcal{J}(i) = \{1,\dots,n\}$ together with task\hyp{}specific masking.
+
+\subsection{Notation}
+
+We introduce a matrix\hyp{}state space
+\begin{equation}
+  \mathcal{H} := \mathbb{R}^{m_2 \times m_1},
+  \qquad
+  H_i \in \mathcal{H}.
+\end{equation}
+
+\subsection{From pairwise to path\hyp{}dependent kernels}
+
+Classical attention parameterizes $W_{ij}$ as a pairwise function of $(x_i, x_j)$ (and sometimes $i-j$).  We instead target \emph{path\hyp{}dependent} interactions:
+\begin{equation}
+  W_{ij} = F(x_j, x_{j+1}, \dots, x_i),
+\end{equation}
+so that a contribution written at time $j$ may be transformed by intermediate tokens before being read at time $i$.
+
+\subsection{Operator\hyp{}valued factorization of $W_{ij}$}
+
+Standard (linearized) attention can be viewed as $W_{ij} \approx a_{ij} V$, where $a_{ij} \in \mathbb{R}$ is a scalar coefficient and $V \in \mathbb{R}^{p\times d}$ is shared.  We generalize this by using a matrix\hyp{}valued coefficient.
+
+\begin{definition}[Write/Transport/Read factorization]
+  Assume:
+  \begin{itemize}
+    \item a write map $\mathrm{Write}: \mathbb{R}^d \to \mathcal{H}$,
+    \item a read map $\mathrm{Read}_{x_i}: \mathcal{H} \to \mathbb{R}^p$ conditioned on $x_i$, and
+    \item token\hyp{}conditioned linear transports $T_t: \mathcal{H} \to \mathcal{H}$.
+  \end{itemize}
+  Define the composed path transport
+  \begin{equation}
+    T_{i:j+1} := T_i \circ T_{i-1} \circ \cdots \circ T_{j+1},
+  \end{equation}
+  where $\circ$ denotes function composition, i.e.\ $(A\circ B)(H) = A(B(H))$.  We parameterize the interaction operator by
+  \begin{equation}
+    W_{ij} := \mathrm{Read}_{x_i} \circ T_{i:j+1} \circ \mathrm{Write},
+  \end{equation}
+  which is a linear map $\mathbb{R}^d \to \mathbb{R}^p$.
+\end{definition}
+
+\paragraph{Identity transport.} We use the standard convention that an empty composition equals the identity map on $\mathcal{H}$:
+\begin{equation}
+  T_{i:i+1} = I,
+\end{equation}
+meaning that when $j=i$ there is no transport and the write at time $i$ is used directly.
+
+\subsection{Rank\hyp{}1 write (attention\hyp{}style)}
+
+For efficiency we choose an attention\hyp{}like rank\hyp{}1 write:
+\begin{equation}
+  \mathrm{Write}(x_j) := \alpha_j k_j v_j^\top \in \mathbb{R}^{m_2 \times m_1},
+\end{equation}
+with projections
+\begin{equation}
+  k_j := K x_j \in \mathbb{R}^{m_2},\quad K \in \mathbb{R}^{m_2\times d},
+  \qquad
+  v_j := V x_j \in \mathbb{R}^{m_1},\quad V \in \mathbb{R}^{m_1 \times d},
+\end{equation}
+and scalar gate
+\begin{equation}
+  \alpha_j := \sigma(w_\alpha^\top x_j) \in (0,1),
+  \qquad w_\alpha \in \mathbb{R}^d.
+\end{equation}
+We write $\mathrm{Write}(x_j)$ (rather than $\mathrm{Write}_j$) because it is a single function applied to different inputs; dependence on $x_j$ is through the argument.
+
+\subsection{Minimal compositional transport on matrix states}
+
+Repeated transport over long sequences can be numerically unstable: naive dense parameterizations may yield exploding/vanishing norms due to long products.  We therefore seek transports that are (i) linear in $H$, (ii) compositional, (iii) stable (orthogonal/unitary or contractive), and (iv) GPU\hyp{}friendly.
+
+\begin{lemma}[Separable matrix action]
+  A broad, compositional and GPU\hyp{}friendly class of linear operators $T_t : \mathcal{H} \to \mathcal{H}$ is given by left\textendash{}right multiplication
+  \begin{equation}
+    T_t(H) := L_t H R_t^\top,
+    \qquad
+    L_t \in \mathbb{R}^{m_2 \times m_2},\; R_t \in \mathbb{R}^{m_1 \times m_1}.
+  \end{equation}
+  Equivalently, under vectorization,
+  \begin{equation}
+    \mathrm{vec}(L H R^\top) = (R \otimes L)\,\mathrm{vec}(H),
+  \end{equation}
+  where $\otimes$ denotes the Kronecker product.  Left\hyp{}only transport $H\mapsto L_t H$ can only mix the row\hyp{}subspace; right\hyp{}only transport $H\mapsto H R_t^\top$ can only mix the column\hyp{}subspace.  Using $L_t H R_t^\top$ is the minimal efficient family that can transform both factors $k_j$ and $v_j$ of a rank\hyp{}1 write $k_j v_j^\top$ as it moves along the path.
+\end{lemma}
+
+\subsection{State construction and derived recursion}
+
+Define the forward (causal) state as a sum of transported writes:
+\begin{equation}
+  H_i := \sum_{j=1}^i T_{i:j+1}\bigl(\mathrm{Write}(x_j)\bigr) \in \mathbb{R}^{m_2 \times m_1}.
+\end{equation}
+
+\begin{proposition}[Matrix\hyp{}state recursion]
+  With the rank\hyp{}1 write and separable transport above, the state satisfies
+  \begin{equation}
+    H_i = L_i H_{i-1} R_i^\top + \alpha_i k_i v_i^\top,
+    \qquad H_0 = 0.
+  \end{equation}
+\end{proposition}
+
+\subsection{Bidirectional (BERT\hyp{}style) variant}
+
+Equation~\eqref{eq:base-op} is compatible with non\hyp{}causal/bidirectional use by choosing $\mathcal{J}(i) = \{1,\dots,n\}$.  A practical BERT\hyp{}style realization uses two directions: (i) a forward state $H_i^{\rightarrow}$ computed by the recursion above, and (ii) a backward state $H_i^{\leftarrow}$ computed over reversed time:
+\begin{equation}
+  H_i^{\leftarrow} = \bar{L}_i H_{i+1}^{\leftarrow} \bar{R}_i^\top + \bar{\alpha}_i\,\bar{k}_i \bar{v}_i^\top,
+  \qquad H_{n+1}^{\leftarrow} = 0.
+\end{equation}
+The representation at token $i$ reads from $(H_i^{\rightarrow}, H_i^{\leftarrow})$ (e.g., via concatenation).  For masked language modeling, the loss mask controls which positions are predicted.
+
+\subsection{Readout conditioned on $x_i$}
+
+Define read vectors
+\begin{equation}
+  q_i := Q x_i \in \mathbb{R}^{m_1},\qquad Q \in \mathbb{R}^{m_1 \times d},
+  \qquad
+  s_i := S x_i \in \mathbb{R}^{m_2},\qquad S \in \mathbb{R}^{m_2 \times d}.
+\end{equation}
+Read from $H_i$ by
+\begin{equation}
+  r_i^{(L)} := H_i q_i \in \mathbb{R}^{m_2},
+  \qquad
+  r_i^{(R)} := H_i^\top s_i \in \mathbb{R}^{m_1},
+\end{equation}
+and output
+\begin{equation}
+  y_i = W_o\begin{bmatrix} r_i^{(L)} \\ r_i^{(R)} \end{bmatrix},
+  \qquad W_o \in \mathbb{R}^{p \times (m_2 + m_1)}.
+\end{equation}
+This specifies $\mathrm{Read}_{x_i}(H) = W_o \bigl(H q_i,\, H^\top s_i\bigr)$.
+
+\subsection{Closed\hyp{}form effective kernel $W_{ij}$}
+
+Unrolling the recursion yields
+\begin{equation}
+  H_i = \sum_{j=1}^i \alpha_j\, L_{i:j}\, k_j v_j^\top\, R_{i:j}^\top,
+\end{equation}
+where
+\begin{equation}
+  L_{i:j} := \prod_{t=j+1}^i L_t \in \mathbb{R}^{m_2 \times m_2},
+  \qquad
+  R_{i:j} := \prod_{t=j+1}^i R_t \in \mathbb{R}^{m_1 \times m_1}.
+\end{equation}
+Define
+\begin{equation}
+  \beta_{ij} := v_j^\top R_{i:j}^\top q_i \in \mathbb{R},
+  \qquad
+  \gamma_{ij} := k_j^\top L_{i:j}^\top s_i \in \mathbb{R}.
+\end{equation}
+Then the first\hyp{}principle operator~\eqref{eq:base-op} holds with
+\begin{equation}
+  W_{ij} = W_o \begin{bmatrix} \alpha_j\,\beta_{ij}\, L_{i:j} K \\ \alpha_j\,\gamma_{ij}\, R_{i:j} V \end{bmatrix} \in \mathbb{R}^{p \times d}.
+\end{equation}
+
+\subsection{Structured, stable parameterizations of $L_i$ and $R_i$}
+
+The path products $L_{i:j}$ and $R_{i:j}$ contain many multiplicative factors.  Unconstrained dense $L_i,R_i$ are expensive and can become ill\hyp{}conditioned.  We therefore constrain $L_i,R_i$ to be stable (near\hyp{}orthogonal/contractive) and parameterize them using structured decompositions with fast batched application.
+
+\paragraph{Universal stabilization via gating.} We interpolate between the identity and a base transform:
+\begin{equation}
+  L_i = (1 - \sigma_i) I + \sigma_i\, \widetilde{L}_i,
+  \qquad
+  R_i = (1 - \rho_i) I + \rho_i\, \widetilde{R}_i,
+  \qquad \sigma_i,\rho_i \in (0,1).
+\end{equation}
+
+\subsubsection{Gated low\hyp{}rank Cayley transports (Cayley rank $r$)}
+
+We parameterize $\widetilde{L}_i$ as a Cayley transform of a low\hyp{}rank skew\hyp{}symmetric generator:
+\begin{equation}
+  A_i^{(L)} := P_i^{(L)}\bigl(Q_i^{(L)}\bigr)^\top - Q_i^{(L)}\bigl(P_i^{(L)}\bigr)^\top,
+  \qquad P_i^{(L)},Q_i^{(L)} \in \mathbb{R}^{m_2 \times r},
+\end{equation}
+\begin{equation}
+  \widetilde{L}_i := \bigl(I - A_i^{(L)}\bigr)\, \bigl(I + A_i^{(L)}\bigr)^{-1}.
+\end{equation}
+Similarly, $\widetilde{R}_i$ is defined with factors $P_i^{(R)}, Q_i^{(R)} \in \mathbb{R}^{m_1 \times r}$.  The integer $r$ is the Cayley rank, controlling $\operatorname{rank}(A) \le 2r$ and per\hyp{}step compute.  Alternatives and variants include CDC/CDCD chains (FFT\hyp{}fast), butterfly products, parallel Givens rotations, and Toeplitz+low\hyp{}rank factorization.
+
+\subsection{Full block with normalization, residuals and MLP}
+
+Our method replaces the attention sublayer inside a Transformer\hyp{}style block.  Given a token matrix $X = [ x_1 \; x_2 \; \cdots \; x_n ] \in \mathbb{R}^{d \times n}$ (where each token is a column vector), define $\mathrm{RankForm}(\cdot)$ as the transport layer induced by the recursions above.  A standard pre\hyp{}norm block is
+\begin{align}
+  Z &= X + \mathrm{RankForm}(\mathrm{LayerNorm}(X)),\\
+  Y &= Z + \mathrm{MLP}(\mathrm{LayerNorm}(Z)).
+\end{align}
+
+\subsection{Algorithms: training and inference}
+
+\begin{algorithm}[h]
+  \caption{Forward pass (causal inference) for one block}
+  \label{alg:fwd}
+  \begin{algorithmic}[1]
+    \REQUIRE Sequence $x_{1:n}$, parameters $(K,V,Q,S,W_o,w_\alpha)$, transport parameters defining $L_i,R_i$
+    \STATE Initialize $H \leftarrow 0 \in \mathbb{R}^{m_2\times m_1}$
+    \FOR{$i=1$ \TO $n$}
+      \STATE $k_i \leftarrow K x_i\in \mathbb{R}^{m_2}$, $v_i \leftarrow V x_i\in \mathbb{R}^{m_1}$, $q_i \leftarrow Q x_i\in \mathbb{R}^{m_1}$, $s_i \leftarrow S x_i\in \mathbb{R}^{m_2}$
+      \STATE $\alpha_i \leftarrow \sigma(w_\alpha^\top x_i)$
+      \STATE Compute transports $L_i\in \mathbb{R}^{m_2\times m_2}$, $R_i\in \mathbb{R}^{m_1\times m_1}$ (structured, e.g.\ Cayley)
+      \STATE $H \leftarrow L_i H R_i^\top + \alpha_i k_i v_i^\top$
+      \STATE $r^{(L)} \leftarrow H q_i \in \mathbb{R}^{m_2}$,\quad $r^{(R)} \leftarrow H^\top s_i \in \mathbb{R}^{m_1}$
+      \STATE $y_i \leftarrow W_o\bigl[\;r^{(L)}; r^{(R)}\bigr]\in \mathbb{R}^p$
+    \ENDFOR
+    \RETURN $y_{1:n}$
+  \end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[h]
+  \caption{Training loop (generic)}
+  \label{alg:train}
+  \begin{algorithmic}[1]
+    \REQUIRE Minibatches of $(x_{1:n},\hat{y}_{1:n})$, model parameters $\theta$, optimizer $\mathsf{Opt}$
+    \WHILE{not converged}
+      \STATE Sample a minibatch $(x_{1:n},\hat{y}_{1:n})$
+      \STATE Forward: $y_{1:n} \leftarrow f_\theta(x_{1:n})$
+      \STATE Loss: $L\leftarrow \mathcal{L}(y_{1:n},\hat{y}_{1:n})$ (e.g., cross\hyp{}entropy)
+      \STATE Backprop: compute $\nabla_\theta L$
+      \STATE Update: $\theta \leftarrow \mathsf{Opt}(\theta, \nabla_\theta L)$
+    \ENDWHILE
+  \end{algorithmic}
+\end{algorithm}
+
+\subsection{Complexity (informal)}
+
+Per token, the dominant costs are transporting $H$ by $L_i$ and $R_i$.  With structured low\hyp{}rank Cayley application (without forming dense $L_i,R_i$), the cost scales approximately as $\mathcal{O}(m_1 m_2 r)$ per token (plus a small $\mathcal{O}(r^3)$ solve).  Inference memory is $\mathcal{O}(m_1 m_2)$, independent of sequence length.
+
+\subsubsection{Unitary CDCD transports (circulant\textendash{}diagonal chains)}
+
+In this variant we parameterize the transports $L_i, R_i$ as products of circulant and diagonal factors acting in the frequency domain.  This yields FFT\hyp{}based application with a natural route to stability (unitarity).
+
+A (real) circulant matrix $C(c)\in \mathbb{R}^{m\times m}$ is defined by a vector $c\in \mathbb{R}^{m}$ such that each row is a cyclic shift of $c^\top$.  Matrix--vector multiplication by $C(c)$ can be written as a convolution and computed via FFT:
+\begin{equation}
+  C(c)\,x = \mathcal{F}^{-1}\bigl(\hat{c}\,\odot\,\hat{x}\bigr),
+  \qquad \hat{c} = \mathcal{F}c,\quad \hat{x} = \mathcal{F}x,
+\end{equation}
+where $\mathcal{F}$ is the discrete Fourier transform and $\odot$ denotes elementwise product.
+
+We define a CDCD chain for $L_i$ as
+\begin{equation}
+  L_i := \prod_{s=1}^{S_L} C\!\bigl(c_{i,s}^{(L)}\bigr)\, D\!\bigl(d_{i,s}^{(L)}\bigr),
+\end{equation}
+where $C(\cdot)$ is circulant, $D(\cdot)$ is diagonal and $S_L$ is the number of stages.  Similarly,
+\begin{equation}
+  R_i := \prod_{s=1}^{S_R} C\!\bigl(c_{i,s}^{(R)}\bigr)\, D\!\bigl(d_{i,s}^{(R)}\bigr),
+\end{equation}
+for the column\hyp{}side transport.
+
+\paragraph{Unitary/stable parameterization.} To make $L_i,R_i$ approximately unitary, we parameterize in the frequency domain.  For each stage we let
+\begin{equation}
+  \hat{c}_{i,s}^{(L)} = e^{\mathrm{i}\,\theta_{i,s}^{(L)}},
+  \qquad d_{i,s}^{(L)} = e^{\mathrm{i}\,\phi_{i,s}^{(L)}},
+\end{equation}
+with real phase vectors $\theta_{i,s}^{(L)},\phi_{i,s}^{(L)} \in \mathbb{R}^{m_2}$, and define $c_{i,s}^{(L)} := \mathcal{F}^{-1}\hat{c}_{i,s}^{(L)}$.  Then both $C(c_{i,s}^{(L)})$ and $D(d_{i,s}^{(L)})$ are unitary, and the product $L_i$ is unitary as well (up to numerical error).  The same construction is used for $R_i$ with phases in $\mathbb{R}^{m_1}$.  When slight contraction is desired (for additional regularization), one can bound the magnitudes by a factor $\rho<1$, e.g.\ $|d_k|\le \rho$, which makes the overall transport strictly contractive.
+
+\paragraph{Complexity.} Applying a CDCD transport $L_i$ to a vector in $\mathbb{R}^{m_2}$ costs $\mathcal{O}(S_L\, m_2 \log m_2)$ using FFTs.  In our model, $L_i$ acts on all columns of $H_i \in \mathbb{R}^{m_2\times m_1}$; treating columns as a batch, the cost per step is $\mathcal{O}\bigl(S_L m_1 m_2 \log m_2\bigr)$.  Similarly, right\hyp{}multiplying by $R_i^\top$ corresponds to applying a CDCD chain along the other dimension, with cost $\mathcal{O}\bigl(S_R m_2 m_1 \log m_1\bigr)$.  Thus the dominant per\hyp{}token cost of the transport update $H_i = L_i H_{i-1} R_i^\top + \alpha_i k_i v_i^\top$ scales as
+\begin{equation}
+  \mathcal{O}\bigl(m_1 m_2 (S_L \log m_2 + S_R \log m_1)\bigr),
+\end{equation}
+in addition to the rank\hyp{}1 write, which is $\mathcal{O}(m_1 m_2)$.
+
+\paragraph{Recall and comparison to linear attention.} Linear attention maintains a state of the form $\sum_j \varphi(k_j)v_j^\top$ and updates it via simple accumulation.  This state is a superposition of many rank\hyp{}1 terms in a fixed basis; over long sequences with many distractors, contributions can interfere, leading to an effective ``memory collapse'' where queries can no longer disentangle different past tokens.  In contrast, CDCD transports implement a token\hyp{}dependent unitary transformation of the matrix state at each step.  Because $L_i$ and $R_i$ are approximately unitary, the norm and geometry of the state are preserved along the path: information about earlier writes is not systematically attenuated or amplified by the transport alone.  Moreover, the parameters $\theta_{i,s}^{(\cdot)},\phi_{i,s}^{(\cdot)}$ depend on the current token, so each intermediate token can re\hyp{}encode the existing memory in a content\hyp{}dependent way before the next write.  This combination—(i) norm\hyp{}preserving, FFT\hyp{}fast transport and (ii) token\hyp{}conditioned, non\hyp{}commutative path dependence—gives the model a richer family of ``memory trajectories'' than linear attention.  Empirically, this should manifest as more robust associative recall in the presence of many distractors and over longer contexts, since past writes are repeatedly rotated in a high\hyp{}dimensional space rather than being accumulated in a single, fixed superposition.
+
+\end{document}
